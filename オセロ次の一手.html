@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>オセロ次の一手</title>
+<meta name="claude:search" content="オセロ(リバーシ)の打たれた手を入力すると、おすすめの手を返すページ。黒番と白番を選べる。盤をタップするか d3 のような座標で入力する。">
+<style>
+:root{--bg:#e9e9e4;--ink:#1d1d1b;--line:#555;--felt:#2f6b45;--mark:#ffd400;--btn:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#222421;--ink:#e8e8e0;--line:#999;--btn:#333631;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#222421;--ink:#e8e8e0;--line:#999;--btn:#333631;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "MS PGothic","Hiragino Kaku Gothic ProN",sans-serif}
+main{max-width:440px;margin:auto;padding:10px}
+h1{font:bold 22px "Hiragino Mincho ProN","MS PMincho",serif;margin:0 0 6px;border-bottom:3px double var(--line)}
+button,input{font:inherit;color:var(--ink);background:var(--btn);border:1px solid var(--line);border-radius:0;padding:5px 10px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+#board{display:grid;grid-template-columns:20px repeat(8,1fr);background:var(--felt);border:2px solid #111;color:#fff;text-align:center;font-size:13px}
+#board span{align-self:center}
+#board button{aspect-ratio:1;background:none;border:0;border-left:1px solid #111;border-top:1px solid #111;padding:8%;min-width:0}
+i{display:block;width:100%;height:100%;border-radius:50%}
+.b{background:#0c0c0c}.w{background:#f7f7f2}
+#board button.best{background:var(--mark)}
+.hint{width:30%;height:30%;margin:35%;background:#0005}
+#msg{font-weight:bold;min-height:3.2em;margin:8px 0}
+#in{width:6em}
+#log{font-size:14px;word-break:break-all}
+#bar{display:flex;height:22px;border:1px solid var(--line);background:#f7f7f2}
+#bar div{background:#0c0c0c}
+h2{font-size:15px;margin:14px 0 4px}
+svg{display:block;width:100%;height:auto;border:1px solid var(--line);background:var(--btn);fill:var(--ink);font-size:11px}
+</style>
+</head>
+<body>
+<main>
+<h1>オセロ次の一手</h1>
+<div class="row">自分の色:<button id="cb">黒(先手)</button><button id="cw">白(後手)</button></div>
+<div class="row">考える時間:<button data-t="0">制限なし</button><button data-t="15">15秒</button><button data-t="10">10秒</button><button data-t="5">5秒</button><label id="dw" hidden><input id="depth" type="number" inputmode="numeric" min="1" max="30" value="7" style="width:4em">手先まで読む</label></div>
+<p id="msg" aria-live="polite"></p>
+<div id="board"></div>
+<form class="row" id="f"><input id="in" placeholder="例 d3" autocomplete="off" aria-label="打たれた手"><button>この手を打つ</button><button type="button" id="rec">おすすめを打つ</button></form>
+<div class="row"><button id="undo">1手戻す</button><button id="new">最初から</button></div>
+<h2>今の勝率(目安)</h2>
+<div class="row" style="justify-content:space-between;margin:0"><span id="pb"></span><span id="pw"></span></div>
+<div id="bar"><div id="fill"></div></div>
+<h2>勝率の移り変わり(上ほど黒、下ほど白が有利)</h2>
+<svg id="chart" viewBox="0 0 340 180" role="img" aria-label="手数ごとの黒の勝率"></svg>
+<p id="log"></p>
+</main>
+<script>
+function showErr(t){let d=document.getElementById('err');if(!d){d=document.createElement('pre');d.id='err';d.style.cssText='white-space:pre-wrap;border:2px solid #d22;padding:6px;margin:8px;font-size:13px';document.body.prepend(d)}d.textContent+='エラー: '+t+'\n'}
+addEventListener('error',e=>showErr(e.message+' ('+e.lineno+':'+e.colno+')'));
+addEventListener('unhandledrejection',e=>showErr(String(e.reason)));
+</script>
+<script>
+function rules(){
+const DIRS=[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+const Q=[100,-20,10,5,5,10,-20,100,-20,-40,-2,-2,-2,-2,-40,-20,10,-2,5,1,1,5,-2,10,5,-2,1,0,0,1,-2,5];
+const WT=Q.concat([3,2,1,0].flatMap(r=>Q.slice(r*8,r*8+8)));
+function flips(b,p,i){if(b[i])return[];const out=[];for(const[y,x]of DIRS){let r=(i>>3)+y,c=(i&7)+x,t=[];while(r>=0&&r<8&&c>=0&&c<8&&b[r*8+c]===-p){t.push(r*8+c);r+=y;c+=x}if(t.length&&r>=0&&r<8&&c>=0&&c<8&&b[r*8+c]===p)out.push(...t)}return out}
+function moves(b,p){const m=[];for(let i=0;i<64;i++){const f=flips(b,p,i);if(f.length)m.push([i,f])}return m.sort((x,y)=>WT[y[0]]-WT[x[0]])}
+function play(b,p,[i,f]){const n=b.slice();n[i]=p;for(const j of f)n[j]=p;return n}
+return{DIRS,WT,flips,moves,play}}
+
+function oth(bits){
+const S=[1,7,8,9],Q=[100,-20,10,5,5,10,-20,100,-20,-40,-2,-2,-2,-2,-40,-20,10,-2,5,1,1,5,-2,10,5,-2,1,0,0,1,-2,5],WT=[],G=new Map(),N=1<<bits,
+K=new Int32Array(N*4),V=new Int32Array(N),D=new Int8Array(N),F=new Int8Array(N),BM=new Int8Array(N),
+CN=[[1,0,0x302,0],[128,0,0xc040,0],[0,1<<24,0,0x02030000],[0,1<<31,0,0x40c00000]];
+for(let i=0;i<64;i++){const r=i>>3,w=Q[(r<4?r:7-r)*8+(i&7)];WT[i]=w;const m=G.get(w)||G.set(w,[0,0]).get(w);m[i>>5]|=1<<(i&31)}
+let ML=0,MH=0,dl=Infinity,nodes=0,re=0;
+const pc=v=>{v-=v>>>1&0x55555555;v=(v&0x33333333)+(v>>>2&0x33333333);return Math.imul(v+(v>>>4)&0x0f0f0f0f,0x01010101)>>>24},
+diff=(a,b,c,d)=>pc(a)+pc(b)-pc(c)-pc(d);
+function mob(pl,ph,ol,oh){let rl=0,rh=0;for(let k=0;k<4;k++){const n=S[k],s=32-n,M=n==8?-1:0x7e7e7e7e,a=ol&M,b=oh&M;
+let x=a&(pl<<n),y=b&((ph<<n)|(pl>>>s));for(let j=0;j<5;j++){const u=x;x|=a&(x<<n);y|=b&((y<<n)|(u>>>s))}
+rl|=x<<n;rh|=(y<<n)|(x>>>s);
+x=a&((pl>>>n)|(ph<<s));y=b&(ph>>>n);for(let j=0;j<5;j++){const u=y;y|=b&(y>>>n);x|=a&((x>>>n)|(u<<s))}
+rl|=(x>>>n)|(y<<s);rh|=y>>>n}ML=rl&~(pl|ol);MH=rh&~(ph|oh)}
+function flip(pl,ph,ol,oh,ml,mh){let fl=0,fh=0;for(let k=0;k<4;k++){const n=S[k],s=32-n,M=n==8?-1:0x7e7e7e7e,a=ol&M,b=oh&M;
+let x=a&(ml<<n),y=b&((mh<<n)|(ml>>>s));for(let j=0;j<5;j++){const u=x;x|=a&(x<<n);y|=b&((y<<n)|(u>>>s))}
+if((x<<n&pl)|(((y<<n)|(x>>>s))&ph)){fl|=x;fh|=y}
+x=a&((ml>>>n)|(mh<<s));y=b&(mh>>>n);for(let j=0;j<5;j++){const u=y;y|=b&(y>>>n);x|=a&((x>>>n)|(u<<s))}
+if((((x>>>n)|(y<<s))&pl)|(y>>>n&ph)){fl|=x;fh|=y}}ML=fl;MH=fh}
+const side=x=>x|(x<<1&0xfefefefe)|(x>>>1&0x7f7f7f7f);
+function ev(pl,ph,ol,oh){const el=~(pl|ol),eh=~(ph|oh);if(!(el|eh))return diff(pl,ph,ol,oh)*10000;
+mob(pl,ph,ol,oh);const m1=pc(ML)+pc(MH);mob(ol,oh,pl,ph);const m2=pc(ML)+pc(MH);if(!(m1|m2))return diff(pl,ph,ol,oh)*10000;const m=m1-m2;
+let s=0,al=0,ah=0;for(const[cl,ch,l,h]of CN){const own=(pl&cl)|(ph&ch);if(own){s+=5*(pc(pl&l)+pc(ph&h))}else if((ol&cl)|(oh&ch)){s-=5*(pc(ol&l)+pc(oh&h))}else continue;al|=l;ah|=h}
+for(const[w,[l,h]]of G){const x=l&~al,y=h&~ah;s+=w*diff(pl&x,ph&y,ol&x,oh&y)}
+const a=side(el),b=side(eh),x=a|a<<8|a>>>8|b<<24,y=b|b<<8|b>>>8|a>>>24;
+return s+12*m-6*diff(pl&x,ph&y,ol&x,oh&y)}
+function search(pl,ph,ol,oh,d,a,z,exact){
+if(!(++nodes&1023)&&Date.now()>dl)throw 0;
+const depth=exact?99:d;if(depth<=0)return ev(pl,ph,ol,oh);
+let h=-1,hm=-1;if(depth>1){h=Math.imul(pl,0x9e3779b1)^Math.imul(ph,0x85ebca6b)^Math.imul(ol,0xc2b2ae35)^Math.imul(oh,0x27d4eb2f);h=Math.imul(h^h>>>15,0x2c1b3c6d)>>>32-bits;const k=h*4;
+if(D[h]&&K[k]===pl&&K[k+1]===ph&&K[k+2]===ol&&K[k+3]===oh){hm=BM[h];const v=V[h],f=F[h];if(D[h]===depth&&(!f||(f==1&&v>=z)||(f==-1&&v<=a)))return v}}
+mob(pl,ph,ol,oh);const L=ML,H=MH;
+if(!(L|H)){mob(ol,oh,pl,ph);return ML|MH?-search(ol,oh,pl,ph,d,-z,-a,exact):diff(pl,ph,ol,oh)*10000}
+const c=[];for(let q=0;q<2;q++)for(let r=q?H:L;r;){const t=r&-r;r^=t;const i=31-Math.clz32(t)+q*32,ml=q?0:t,mh=q?t:0;flip(pl,ph,ol,oh,ml,mh);
+const x=pl|ML|ml,y=ph|MH|mh,u=ol&~ML,w=oh&~MH;let s=WT[i];if(i===hm)s=1e9;else if(depth>4){mob(u,w,x,y);s-=15*(pc(ML)+pc(MH))}c.push([s,i,u,w,x,y])}
+c.sort((x,y)=>y[0]-x[0]);const a0=a;let bm=c[0][1];
+for(let i=0;i<c.length;i++){const m=c[i],v=pvs(m[2],m[3],m[4],m[5],d-1,a,z,exact,i===0);if(v>a){a=v;bm=m[1];if(a>=z)break}}
+if(h>=0){const k=h*4;K[k]=pl;K[k+1]=ph;K[k+2]=ol;K[k+3]=oh;V[h]=a;D[h]=depth;F[h]=a<=a0?-1:a>=z?1:0;BM[h]=bm}
+return a}
+function pvs(x,y,u,w,d,a,z,exact,first){if(first||a<=-1e9)return-search(x,y,u,w,d,-z,-a,exact);
+let v=-search(x,y,u,w,d,-a-1,-a,exact);if(v>a&&v<z){re++;v=-search(x,y,u,w,d,-z,-a,exact)}return v}
+const conv=(b,p)=>{const r=[0,0,0,0];for(let i=0;i<64;i++)if(b[i])r[(b[i]===p?0:2)+(i>>5)]|=1<<(i&31);return r};
+return{
+one({b,p,m,d,a,z,exact,first,end}){dl=end||Infinity;nodes=0;re=0;const[pl,ph,ol,oh]=conv(b,p),ml=m<32?1<<m:0,mh=m<32?0:1<<(m-32);flip(pl,ph,ol,oh,ml,mh);
+const v=pvs(ol&~ML,oh&~MH,pl|ML|ml,ph|MH|mh,d-1,a,z,exact,first);return[v,nodes,re]},
+rate(b,p){dl=Infinity;const exact=b.filter(v=>!v).length<=10,v=search(...conv(b,p),4,-1e9,1e9,exact)*p;
+return exact||Math.abs(v)>=10000?(v>0?100:v<0?0:50):Math.round(100/(1+Math.exp(-v/150)))},
+search,conv}}
+function Pool(src,solo){const url=URL.createObjectURL(new Blob([src+';onmessage=e=>{let v;try{v=one(e.data)}catch(x){if(x!==0)throw x;v=null}postMessage(v)}'])),N=Math.max(1,Math.min(2,(navigator.hardwareConcurrency||2)-1));
+let W=[],busy=false,local=false;const fake=()=>({postMessage(d){setTimeout(()=>{if(this.dead)return;let v;try{v=solo(d)}catch(x){if(x!==0)throw x;v=null}this.onmessage({data:v})})},terminate(){this.dead=true}});
+const stop=()=>{W.forEach(w=>w.terminate());W=[];busy=false};
+// 反復深化 + Aspiration Window。時間(end)は常に最優先の上限。完了した深さだけを report する
+function go(list,depths,task,end,report,fin,asp=true){if(busy)stop();const args=[...arguments];while(W.length<(local?1:N)){if(!local)try{const w=new Worker(url);w.onerror=e=>{e.preventDefault();local=true;stop();go(...args)};W.push(w);continue}catch(e){local=true;stop()}W.push(fake())}busy=true;
+let k=0,over=false,prev=null;const st={n:0,pvs:0,asp:0};
+const done=()=>{busy=false;over=true;fin()},abort=()=>{stop();done()};
+const next=()=>{const d=depths[k],exact=d==='exact',use=asp&&!exact&&prev!==null&&Math.abs(prev)<10000;let w1=150,w2=150;
+const pass=()=>{const lo=use&&w1<=2400?prev-w1:-1e9,hi=use&&w2<=2400?prev+w2:1e9;let i=0,run=0,a=lo,ti=-1,high=false;
+const end2=()=>{if(high){w2*=4;st.asp++;return pass()}if(ti<0){w1*=4;st.asp++;return pass()}
+const top=list[ti];list=[top,...list.filter(x=>x!==top)];prev=exact?null:a;const h=report(top,a,d,st);return!h&&++k<depths.length?next():done()};
+const give=w=>{if(over||high||i>=list.length)return;if(k&&Date.now()>end)return abort();const j=i++,sent=a;run++;
+w.onmessage=({data})=>{if(over)return;if(!data)return abort();const[v,n,r]=data;st.n+=n;st.pvs+=r;run--;
+if(hi<1e9&&v>=hi)high=true;else if(v>sent&&(v>a||(v===a&&j<ti))){a=v;ti=j}
+if(j===0)W.forEach(give);else give(w);
+if(!over&&!run&&(high||i>=list.length))end2()};
+w.postMessage({...task,m:list[j],d:exact?99:d,exact,a:sent,z:hi,first:j===0,end:k?end:0})};
+give(W[0])};pass()};next()}
+return{go,stop}}
+const E=oth(14),P=Pool(`const E=(${oth})(20),one=d=>E.one(d)`,d=>(L||(L=oth(20))).one(d));let L;
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},load=k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}};
+const{flips,moves,play}=rules();
+const C='abcdefgh',$=id=>document.getElementById(id),name=i=>C[i&7]+((i>>3)+1),cache={};
+let auto='',my=1,hist=[],state,best=-1,job=0,ms=5000,worker=null,busy=false,fallback=false,wurl='',head='',score='';
+function replay(h){let b=Array(64).fill(0);b[27]=b[36]=-1;b[28]=b[35]=1;let p=1,pass='';
+ for(const i of h){b=play(b,p,[i,flips(b,p,i)]);p=-p;pass='';if(!moves(b,p).length){pass=(p===my?'自分':'相手')+'はパス。';p=-p}}
+ return{b,p,pass,m:moves(b,p)}}
+function draw(){const{b,m}=state,legal=m.map(x=>x[0]);
+ let h='<span></span>'+[...C].map(c=>`<span>${c}</span>`).join('');
+ for(let i=0;i<64;i++){if(!(i&7))h+=`<span>${(i>>3)+1}</span>`;h+=`<button data-i="${i}" aria-label="${name(i)}" class="${i===best?'best':''}">${b[i]?`<i class="${b[i]>0?'b':'w'}"></i>`:legal.includes(i)?'<i class="hint"></i>':''}</button>`}
+ $('board').innerHTML=h}
+function graphs(){
+ const r=[];for(let n=0;n<=hist.length;n++)r.push(cache[hist.slice(0,n).join()]);
+ const now=r[hist.length],known=now!==undefined;
+ $('pb').textContent=known?`黒 ${now}%`:'計算中…';$('pw').textContent=known?`${100-now}% 白`:'';$('fill').style.width=(known?now:50)+'%';
+ const x=n=>34+n*(296/60),y=v=>10+(100-v)*1.5;
+ let h='';for(const[v,t]of[[100,'黒100'],[50,'50'],[0,'白100']])h+=`<line x1="34" x2="330" y1="${y(v)}" y2="${y(v)}" stroke="#888" stroke-dasharray="3"/><text x="2" y="${y(v)+4}">${t}</text>`;
+ for(let n=0;n<=60;n+=10)h+=`<text x="${x(n)}" y="177" text-anchor="middle">${n}</text>`;
+ h+=`<polyline fill="none" stroke="#d22" stroke-width="2" points="${r.map((v,n)=>v===undefined?'':x(n)+','+y(v)).join(' ')}"/>`;
+ if(known)h+=`<circle cx="${x(hist.length)}" cy="${y(now)}" r="3" fill="#d22"/>`;
+ $('chart').innerHTML=h}
+function receive(d){best=d.i;draw();$('rec').textContent=d.done?'おすすめを打つ':'今の候補を打つ';
+ if(d.solved!==undefined){cache[d.key]=d.solved>0?100:d.solved<0?0:50;graphs()}
+ $('msg').textContent=`${head}おすすめは ${name(d.i)}(${score})。${d.text}${d.done?'':'まだ考えています…'}`}
+// 打ち切り条件: ①時間制限(最優先) ②指定手数。残りが指定手数か12マス以下なら完全読み切りを追加
+function plan(empty,max){const solve=!max||empty<=Math.max(max,12),lim=!solve?max:empty<=18?Math.min(10,empty-1):empty-1,depths=Array.from({length:lim},(_,i)=>i+1);if(solve)depths.push('exact');return{depths,solve,lim}}
+function run({jobs,think}){const id=job;P.stop();for(const{key,b,p}of jobs)cache[key]=E.rate(b,p);graphs();if(!think)return;
+ const{b,p,max,key}=think,empty=b.filter(v=>!v).length,m=moves(b,p).map(x=>x[0]),{depths,solve,lim}=plan(empty,max);
+ let read=0,top=m[0],solved,result='';
+ P.go(m,depths,{b,p},Date.now()+ms,(mv,v,d)=>{if(id!==job)return true;top=mv;
+  if(d==='exact'){solved=v*p;const n=v/10000;result='最後まで読み切り: '+(n>0?n+'石差で勝ち':n<0?-n+'石差で負け':'引き分け')}
+  else{read=d;receive({i:top,text:d+'手先まで読みました。',done:false})}},
+ ()=>{if(id===job)receive({i:top,done:true,solved,key,text:result||(!solve&&read===lim?read+'手先まで読みました。':(read?read+'手先まで読んで':'読み切る前に')+'時間切れです。')})})}
+function update(){
+ state=replay(hist);best=-1;job++;$('rec').textContent='おすすめを打つ';save('othello',{hist,my});const{b,p,pass,m}=state;
+ if(m.length===1&&p!==my){hist.push(m[0][0]);auto+=`相手は${name(m[0][0])}しか打てないので自動で置きました。`;return update()}
+ const note=auto;auto='';
+ $('cb').setAttribute('aria-pressed',my===1);$('cw').setAttribute('aria-pressed',my===-1);
+ document.querySelectorAll('[data-t]').forEach(e=>e.setAttribute('aria-pressed',(+e.dataset.t*1000||Infinity)===ms));
+ const deep=ms===Infinity||ms===15000,max=deep?Math.min(30,Math.max(1,Math.floor(+$('depth').value)||7)):0;$('dw').hidden=!deep;
+ const n=v=>b.filter(x=>x===v).length;score=`黒${n(1)} 白${n(-1)}`;head=note+pass;
+ $('log').textContent=hist.length?'棋譜: '+hist.map(name).join(' '):'';
+ draw();graphs();
+ const jobs=[];for(let k=0;k<=hist.length;k++){const key=hist.slice(0,k).join();if(!(key in cache)){const s=replay(hist.slice(0,k));jobs.push({key,b:s.b,p:s.p})}}
+ const mine=m.length&&p===my;
+ $('msg').textContent=!m.length?`${note}終局です。${score}`:mine?head+'考えています…':`${head}相手の番です。相手が打った手を入力してください(${score})`;
+ run({jobs,ms,think:mine?{b,p,max,key:hist.join()}:null})}
+function put(i){if(!state.m.some(x=>x[0]===i)){$('msg').textContent='そこには打てません。小さい丸のあるマスを選んでください';return}hist.push(i);update()}
+$('board').onclick=e=>{const t=e.target.closest('button');if(t)put(+t.dataset.i)};
+$('f').onsubmit=e=>{e.preventDefault();const x=$('in').value.normalize('NFKC').trim().toLowerCase().match(/^([a-h])([1-8])$/);if(!x){$('msg').textContent='d3 のように、a〜h と 1〜8 で入力してください';return}$('in').value='';put((x[2]-1)*8+C.indexOf(x[1]))};
+$('rec').onclick=()=>{if(best>=0)put(best)};
+$('undo').onclick=()=>{hist.pop();while(hist.length){const s=replay(hist);if(s.p!==my&&s.m.length===1)hist.pop();else break}update()};
+$('new').onclick=()=>{hist=[];update()};
+$('depth').onchange=update;
+$('cb').onclick=()=>{my=1;update()};$('cw').onclick=()=>{my=-1;update()};
+document.querySelectorAll('[data-t]').forEach(e=>e.onclick=()=>{ms=+e.dataset.t*1000||Infinity;update()});
+const old=load('othello');if(old){hist=old.hist;my=old.my}
+try{update()}catch(e){showErr(e.message);hist=[];update()}
+</script>
+</body>
+</html>
